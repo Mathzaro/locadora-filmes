@@ -1,5 +1,7 @@
 # 🎬 Locadora de Filmes — Banco de Dados
 
+[![Testes SQL](https://github.com/Mathzaro/locadora-filmes/actions/workflows/testes-sql.yml/badge.svg)](https://github.com/Mathzaro/locadora-filmes/actions/workflows/testes-sql.yml)
+
 Modelagem e implementação de um banco de dados relacional para uma locadora de filmes, com cadastro de clientes, catálogo, controle de cópias físicas, locações e pagamentos.
 
 Projeto de estudo desenvolvido para praticar **modelagem relacional e SQL** (PostgreSQL).
@@ -68,27 +70,48 @@ psql -d locadora -f sql/04_views.sql
 psql -d locadora -f sql/05_funcoes.sql
 ```
 
-Para rodar os testes automatizados (cada teste roda dentro de uma transação e desfaz tudo no final, sem sujar o banco):
+## ✅ Testes automatizados
+
+Todos os testes rodam com um comando só, que recria o banco do zero, carrega os scripts de `sql/` e executa cada arquivo `testes/teste_*.sql`:
 
 ```bash
-psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_04_views.sql
-# saída esperada: OK: todos os testes das views passaram.
-psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_05_funcoes.sql
-# saída esperada: OK: todos os testes das funções passaram.
+./testes/rodar_testes.sh
+# ...
+# --- testes/teste_01_schema.sql
+# OK: todos os testes do schema passaram.
+# ...
+# ==> Todos os testes passaram.
 ```
+
+O mesmo script roda no **GitHub Actions** a cada push, num PostgreSQL 16 de verdade (`.github/workflows/testes-sql.yml`) — é o selo "Testes SQL" no topo desta página.
+
+| Arquivo | O que garante |
+|---------|---------------|
+| `teste_01_schema.sql` | Cada `CHECK`, `UNIQUE`, `NOT NULL` e chave estrangeira recusa dados inválidos (pela constraint certa), aceita os valores no limite e `ON DELETE CASCADE/RESTRICT` funcionam |
+| `teste_02_dados.sql` | Os dados de exemplo são coerentes entre tabelas (cópia alugada = indisponível, nenhum pagamento maior que a locação...) |
+| `teste_04_views.sql` | Resultados das views, incluindo a armadilha do JOIN duplicado |
+| `teste_05_funcoes.sql` | Cálculo de atraso e multa, erros e consistência com as views |
+
+Os testes que inserem dados rodam dentro de `BEGIN ... ROLLBACK`, então não sujam o banco. Para rodar um só: `psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_01_schema.sql`.
 
 ## 📁 Estrutura
 
 ```
 locadora-filmes/
 ├── README.md
-└── sql/
-    ├── 01_schema.sql      # tabelas, chaves e restrições
-    ├── 02_dados.sql       # dados de exemplo (fictícios)
-    ├── 03_consultas.sql   # consultas de negócio
-    ├── 04_views.sql       # views para relatórios
-    └── 05_funcoes.sql     # funções de dias de atraso e multa
+├── ESTUDO.md              # diário de estudo de cada etapa
+├── .github/workflows/
+│   └── testes-sql.yml     # CI: roda os testes a cada push
+├── sql/
+│   ├── 01_schema.sql      # tabelas, chaves e restrições
+│   ├── 02_dados.sql       # dados de exemplo (fictícios)
+│   ├── 03_consultas.sql   # consultas de negócio
+│   ├── 04_views.sql       # views para relatórios
+│   └── 05_funcoes.sql     # funções de dias de atraso e multa
 └── testes/
+    ├── rodar_testes.sh      # recria o banco e roda todos os testes
+    ├── teste_01_schema.sql  # testes das restrições do schema
+    ├── teste_02_dados.sql   # consistência dos dados de exemplo
     ├── teste_04_views.sql   # testes das views com ASSERT
     └── teste_05_funcoes.sql # testes das funções de multa
 ```
@@ -148,15 +171,15 @@ ORDER BY dias_atraso DESC;
 
 - [x] Views para relatórios (`vw_filmes_disponiveis`, `vw_locacoes_em_aberto`, `vw_locacoes_atrasadas`, `vw_resumo_clientes`) + testes
 - [x] Funções para calcular dias de atraso e multa (`fn_dias_atraso`, `fn_calcular_multa`) + testes
+- [x] Testes das restrições do schema e da consistência dos dados + todos os testes rodando no GitHub Actions (CI com PostgreSQL)
 - [ ] Trigger que atualiza a disponibilidade da cópia automaticamente
 - [ ] Procedure para registrar locação e devolução
 - [ ] Registrar a multa cobrada na devolução (coluna ou tabela própria, usando `fn_calcular_multa`)
-- [ ] Rodar os testes SQL automaticamente no GitHub Actions (CI com PostgreSQL)
 - [ ] Interface em Python para consultar o banco
 
 ## 🛠️ Tecnologias
 
-PostgreSQL · SQL · PL/pgSQL (funções e testes com ASSERT)
+PostgreSQL · SQL · PL/pgSQL (funções e testes com ASSERT) · Bash · GitHub Actions (CI)
 
 ---
 Feito por **Matheus de Freitas Cunha**

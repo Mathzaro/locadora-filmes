@@ -1,0 +1,42 @@
+# Roda todos os testes SQL em um PostgreSQL de verdade a cada push
+# e a cada pull request. Se algum ASSERT falhar, o check fica vermelho.
+name: Testes SQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+
+    # "services" sobe um container do PostgreSQL ao lado do job
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres  # senha só do container de teste, descartado no fim
+        ports:
+          - 5432:5432
+        # espera o banco aceitar conexões antes de começar os passos
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # variáveis padrão lidas por psql, createdb e dropdb
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Rodar os testes
+        run: bash testes/rodar_testes.sh

@@ -80,3 +80,45 @@ Exercício: mude `fn_taxa_multa()` para devolver `2.0` e rode o teste. Quais ass
 
 2. **Por que colocar a regra da multa no banco e não na aplicação?**
    Assim todo sistema que usa o banco (relatório, procedure, app) calcula igual, e a regra muda em um lugar só. A desvantagem é que lógica no banco é mais difícil de versionar e testar se não houver disciplina — por isso o script está no Git e tem testes automatizados. Em muitos times a regra fica na aplicação; o importante é não duplicar.
+
+---
+
+## 29/11/2026 — QA: testes do schema, dos dados e CI no GitHub Actions
+
+### O que mudou
+- Novo `testes/teste_01_schema.sql`: testa **cada restrição** do `01_schema.sql`.
+  - Casos inválidos (CPF com letra, ano 1887, classificação '13', mídia 'VHS', forma 'BOLETO', data prevista antes da locação, FK para id inexistente...) precisam ser recusados **pela constraint certa** — o teste confere o nome dela.
+  - Casos válidos no limite (ano 1888 e 2100, dois clientes sem e-mail, locação e devolução no mesmo dia, valor zero) precisam ser aceitos.
+  - `ON DELETE RESTRICT` (não apaga cliente com histórico, filme com cópia, gênero em uso) e `ON DELETE CASCADE` (apagar locação apaga os pagamentos; apagar filme apaga as ligações com gêneros).
+- Novo `testes/teste_02_dados.sql`: confere regras **entre tabelas** que o schema sozinho não garante (cópia com locação em aberto = indisponível e vice-versa, cópia com no máximo uma locação em aberto, todo filme com cópia e gênero, pagamento não maior que a locação nem antes dela, locação depois do cadastro do cliente).
+- Novo `testes/rodar_testes.sh`: recria o banco do zero, carrega `sql/*.sql` e roda todos os `testes/teste_*.sql`, parando no primeiro erro.
+- Novo `.github/workflows/testes-sql.yml`: o GitHub Actions sobe um PostgreSQL 16 e roda o script a cada push e pull request. Selo "Testes SQL" no README.
+
+### Por que
+As views e funções já tinham testes, mas o schema — a base de tudo — não. Se alguém apagasse um `CHECK` sem querer, nada avisaria. Além disso, os testes só rodavam se eu lembrasse de rodar. Com o CI, todo push é testado automaticamente num banco limpo, e o selo verde mostra para quem visita o repositório que o projeto funciona.
+
+Conferi que os testes realmente pegam erros ("teste de mutação" manual): removi o `ck_filme_ano`, marquei uma cópia alugada como disponível e tirei o `ON DELETE CASCADE` do pagamento — nos três casos o teste falhou.
+
+### Conceitos envolvidos
+- **Teste negativo x positivo:** testar que o banco *recusa* o errado e *aceita* o certo. Uma regra apertada demais (ex.: recusar o ano 2100) também é bug.
+- **Valores no limite (boundary testing):** `BETWEEN 1888 AND 2100` inclui as pontas; os erros costumam estar nelas.
+- **Captura de erro em PL/pgSQL:** `BEGIN ... EXCEPTION WHEN OTHERS` + `GET STACKED DIAGNOSTICS` para ler `CONSTRAINT_NAME` e `RETURNED_SQLSTATE` (ex.: `23502` = violação de NOT NULL, `23505` = UNIQUE, `23503` = FK, `23514` = CHECK).
+- **SQL dinâmico (`EXECUTE`):** roda um comando recebido como texto. Usei dollar quoting (`$q$...$q$`) para não precisar escapar aspas.
+- **`pg_temp`:** schema temporário da sessão; a função auxiliar some sozinha quando a conexão fecha.
+- **`NULL` e `UNIQUE`:** no PostgreSQL vários `NULL` não violam `UNIQUE`, porque `NULL` não é igual a nada.
+- **CI (Integração Contínua):** a cada push, um servidor limpo baixa o código e roda os testes. `services:` sobe o PostgreSQL num container; `health-cmd pg_isready` espera o banco ficar pronto.
+- **Bash defensivo:** `set -euo pipefail` faz o script parar no primeiro erro; `ON_ERROR_STOP=1` faz o `psql` devolver código de erro quando um `ASSERT` falha — é isso que deixa o check vermelho.
+
+### Para rodar hoje
+```bash
+./testes/rodar_testes.sh
+```
+Depois abra a aba **Actions** do repositório no GitHub e veja o workflow "Testes SQL" rodando.
+Exercício: em um banco de teste, rode `ALTER TABLE filme DROP CONSTRAINT ck_filme_ano;` e depois `psql -d locadora_teste -v ON_ERROR_STOP=1 -f testes/teste_01_schema.sql`. Leia a mensagem de erro e explique qual linha do teste pegou o problema.
+
+### Perguntas de entrevista
+1. **Por que testar restrições que o próprio banco já garante?**
+   Porque o teste não testa o PostgreSQL, testa *o meu schema*: garante que a regra existe, está escrita certo e não foi removida sem querer numa mudança futura. Também documenta as regras de negócio em forma executável — quem lê o teste vê exemplos do que é aceito e do que não é.
+
+2. **O que acontece no seu projeto quando alguém faz um push que quebra uma regra?**
+   O GitHub Actions sobe um PostgreSQL limpo, roda todos os scripts e testes; o `ASSERT` que falha para o `psql` com código de erro (`ON_ERROR_STOP=1`), o script sai com erro (`set -e`) e o check fica vermelho no commit/PR, mostrando a mensagem do teste que falhou. Assim o erro aparece antes de chegar em produção.
