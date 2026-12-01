@@ -122,3 +122,50 @@ Exercício: em um banco de teste, rode `ALTER TABLE filme DROP CONSTRAINT ck_fil
 
 2. **O que acontece no seu projeto quando alguém faz um push que quebra uma regra?**
    O GitHub Actions sobe um PostgreSQL limpo, roda todos os scripts e testes; o `ASSERT` que falha para o `psql` com código de erro (`ON_ERROR_STOP=1`), o script sai com erro (`set -e`) e o check fica vermelho no commit/PR, mostrando a mensagem do teste que falhou. Assim o erro aparece antes de chegar em produção.
+
+---
+
+## 01/12/2026 — Trigger de disponibilidade da cópia
+
+### O que mudou
+- Novo arquivo `sql/06_triggers.sql`:
+  - `fn_sincronizar_disponibilidade(id_copia)` — recalcula se a cópia está livre (`disponivel = não existe locação em aberto`);
+  - `fn_trg_locacao_disponibilidade()` + trigger `trg_locacao_disponibilidade` em `locacao` — dispara depois de `INSERT`, de `UPDATE` da cópia ou da devolução e de `DELETE`, e recalcula a(s) cópia(s) envolvida(s);
+  - índice único parcial `uq_locacao_copia_em_aberto` — a mesma cópia não pode ter duas locações em aberto;
+  - no fim, sincroniza todas as cópias que já existem.
+- Novo `testes/teste_06_triggers.sql`: locar, devolver, desfazer devolução, inserir locação já devolvida (histórico), trocar a cópia de uma locação, apagar locação, várias linhas no mesmo comando, segunda locação da mesma cópia (recusada pela restrição certa) e `UPDATE OF` (mudar só o valor não dispara a trigger).
+- `testes/teste_01_schema.sql` ajustado em dois pontos: o teste antigo esperava que a cópia 9201 continuasse "disponível" mesmo com uma locação em aberto — exatamente o erro que a trigger corrige. Agora esses casos usam uma cópia livre (9202).
+- README: seção "Disponibilidade automática", comandos, tabela de testes e "Próximos passos".
+
+### Por que
+Antes, quem registrasse uma locação precisava lembrar de também fazer `UPDATE copia SET disponivel = FALSE` (o próprio `02_dados.sql` faz isso na mão). Esquecer uma vez = o sistema mostra como livre um DVD que está na casa do cliente. Com a trigger, o banco cuida disso sozinho, para qualquer aplicação que use o banco.
+
+Escolhi **recalcular** a partir das locações (`NOT EXISTS`) em vez de "pôr FALSE no insert e TRUE na devolução": funciona igual para insert, update, delete e correções, e nunca fica fora de sincronia.
+
+A trigger mantém a coluna certa, mas não impede dois aluguéis da mesma cópia. Para isso usei um **índice único parcial**, que é garantido pelo banco mesmo com acessos simultâneos.
+
+Conferi que os testes pegam erros de verdade: sem a trigger, o teste falha no primeiro `ASSERT`; sem o índice, falha no teste da locação dupla. Também inverti `disponivel` de todas as cópias e rodei o `06_triggers.sql` de novo: a sincronização consertou tudo e o `teste_02_dados.sql` passou.
+
+### Conceitos envolvidos
+- **Trigger:** código que o banco roda sozinho quando acontece um evento (`INSERT`, `UPDATE`, `DELETE`) numa tabela. No PostgreSQL são duas peças: a **função** (`RETURNS TRIGGER`) e o **`CREATE TRIGGER`** que liga a função à tabela.
+- **`BEFORE` x `AFTER`:** `BEFORE` roda antes de gravar e pode alterar ou cancelar a linha (`NEW`); `AFTER` roda depois que a linha já foi gravada e passou nos `CHECK`s — ideal para atualizar *outra* tabela, como aqui.
+- **`FOR EACH ROW` x `FOR EACH STATEMENT`:** uma vez por linha afetada ou uma vez por comando.
+- **`NEW`, `OLD`, `TG_OP`:** a linha depois, a linha antes e qual operação disparou. No `DELETE` só existe `OLD`; no `INSERT` só `NEW`.
+- **`UPDATE OF coluna`:** a trigger só dispara se o comando mexer nessas colunas — evita trabalho à toa.
+- **Índice único parcial (`WHERE`):** a unicidade vale só para as linhas que atendem à condição. Histórico pode repetir; locação em aberto, não.
+- **Dado derivado (desnormalização):** `disponivel` poderia ser calculado sempre por consulta, mas guardar a coluna deixa as buscas mais simples e rápidas. O preço é mantê-la sincronizada — trabalho da trigger.
+- **`PERFORM`:** em PL/pgSQL, executa um `SELECT` e descarta o resultado.
+
+### Para rodar hoje
+```bash
+./testes/rodar_testes.sh
+psql -d locadora -f sql/06_triggers.sql   # veja os SELECTs do exemplo: t -> f -> t
+```
+Exercício: rode `DROP TRIGGER trg_locacao_disponibilidade ON locacao;` num banco de teste e depois `psql -d locadora_teste -v ON_ERROR_STOP=1 -f testes/teste_06_triggers.sql`. Qual `ASSERT` falha? Depois rode `sql/06_triggers.sql` de novo e veja tudo voltar ao normal.
+
+### Perguntas de entrevista
+1. **Quando você usaria uma trigger e quais os cuidados?**
+   Para manter regras que precisam valer para *qualquer* um que mexa na tabela, como dados derivados (a disponibilidade da cópia) ou auditoria. Cuidados: trigger é "invisível" (quem faz um `INSERT` não vê que outra tabela mudou), pode deixar operações em massa mais lentas e pode disparar outras triggers em cascata. Por isso a mantenho pequena, documentada e com testes.
+
+2. **A trigger já marca a cópia como indisponível. Por que ainda criar o índice único parcial?**
+   Porque a trigger só *atualiza* a coluna; ela não *impede* o segundo aluguel. E uma checagem do tipo "a cópia está livre?" feita por duas sessões ao mesmo tempo pode passar nas duas (condição de corrida). O índice único é verificado pelo próprio banco de forma atômica: a segunda locação em aberto da mesma cópia sempre é recusada.

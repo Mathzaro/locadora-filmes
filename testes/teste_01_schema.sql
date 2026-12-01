@@ -147,7 +147,10 @@ BEGIN
     PERFORM pg_temp.espera_erro($q$INSERT INTO copia (id_filme, midia) VALUES (9201, 'VHS')$q$, 'ck_copia_midia');
     PERFORM pg_temp.espera_erro($q$INSERT INTO copia (id_filme, midia) VALUES (-1, 'DVD')$q$,   'copia_id_filme_fkey');
 
-    ASSERT (SELECT disponivel FROM copia WHERE id_copia = 9201),
+    -- (usa uma cópia nova: a 9201 já tem locação em aberto e, com a
+    --  trigger de 06_triggers.sql, está corretamente indisponível)
+    INSERT INTO copia (id_copia, id_filme, midia) VALUES (9202, 9201, 'BLU-RAY');
+    ASSERT (SELECT disponivel FROM copia WHERE id_copia = 9202),
         'Cópia nova deveria nascer disponível (DEFAULT TRUE)';
 
     -- ON DELETE RESTRICT: filme com cópia não pode ser apagado
@@ -172,8 +175,10 @@ BEGIN
         $q$INSERT INTO locacao (id_cliente, id_copia, data_prevista, valor_total) VALUES (9201, 9201, CURRENT_DATE, -1)$q$,
         'ck_locacao_valor');
 
+    -- cópia 9202 (livre): a 9201 já está alugada e o índice único
+    -- de 06_triggers.sql recusaria antes de checar a chave estrangeira
     PERFORM pg_temp.espera_erro(
-        $q$INSERT INTO locacao (id_cliente, id_copia, data_prevista, valor_total) VALUES (-1, 9201, CURRENT_DATE, 5)$q$,
+        $q$INSERT INTO locacao (id_cliente, id_copia, data_prevista, valor_total) VALUES (-1, 9202, CURRENT_DATE, 5)$q$,
         'locacao_id_cliente_fkey');
     PERFORM pg_temp.espera_erro(
         $q$INSERT INTO locacao (id_cliente, id_copia, data_prevista, valor_total) VALUES (9201, -1, CURRENT_DATE, 5)$q$,

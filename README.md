@@ -68,6 +68,7 @@ psql -d locadora -f sql/02_dados.sql
 psql -d locadora -f sql/03_consultas.sql
 psql -d locadora -f sql/04_views.sql
 psql -d locadora -f sql/05_funcoes.sql
+psql -d locadora -f sql/06_triggers.sql
 ```
 
 ## ✅ Testes automatizados
@@ -91,6 +92,7 @@ O mesmo script roda no **GitHub Actions** a cada push, num PostgreSQL 16 de verd
 | `teste_02_dados.sql` | Os dados de exemplo são coerentes entre tabelas (cópia alugada = indisponível, nenhum pagamento maior que a locação...) |
 | `teste_04_views.sql` | Resultados das views, incluindo a armadilha do JOIN duplicado |
 | `teste_05_funcoes.sql` | Cálculo de atraso e multa, erros e consistência com as views |
+| `teste_06_triggers.sql` | A cópia fica indisponível/disponível sozinha ao locar, devolver, trocar de cópia ou apagar, e o banco recusa duas locações em aberto da mesma cópia |
 
 Os testes que inserem dados rodam dentro de `BEGIN ... ROLLBACK`, então não sujam o banco. Para rodar um só: `psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_01_schema.sql`.
 
@@ -107,13 +109,15 @@ locadora-filmes/
 │   ├── 02_dados.sql       # dados de exemplo (fictícios)
 │   ├── 03_consultas.sql   # consultas de negócio
 │   ├── 04_views.sql       # views para relatórios
-│   └── 05_funcoes.sql     # funções de dias de atraso e multa
+│   ├── 05_funcoes.sql     # funções de dias de atraso e multa
+│   └── 06_triggers.sql    # trigger de disponibilidade da cópia
 └── testes/
     ├── rodar_testes.sh      # recria o banco e roda todos os testes
     ├── teste_01_schema.sql  # testes das restrições do schema
     ├── teste_02_dados.sql   # consistência dos dados de exemplo
     ├── teste_04_views.sql   # testes das views com ASSERT
-    └── teste_05_funcoes.sql # testes das funções de multa
+    ├── teste_05_funcoes.sql # testes das funções de multa
+    └── teste_06_triggers.sql # testes da trigger de disponibilidade
 ```
 
 ## 📊 Views para relatórios
@@ -152,6 +156,31 @@ ORDER BY multa DESC;
 SELECT fn_calcular_multa(7, DATE '2026-11-30');
 ```
 
+## ⚙️ Disponibilidade automática (trigger)
+
+A coluna `copia.disponivel` não precisa mais ser atualizada na mão: a trigger `trg_locacao_disponibilidade` recalcula a disponibilidade sempre que uma locação é **criada, devolvida, trocada de cópia ou apagada**. A regra é uma só: *a cópia está disponível se não tem nenhuma locação em aberto*.
+
+Além disso, o índice único parcial `uq_locacao_copia_em_aberto` impede que a **mesma cópia tenha duas locações em aberto** — mesmo que dois atendentes tentem alugar o mesmo DVD ao mesmo tempo.
+
+| Objeto | O que faz |
+|--------|-----------|
+| `trg_locacao_disponibilidade` | Trigger `AFTER INSERT OR UPDATE OF id_copia, data_devolucao OR DELETE` em `locacao` |
+| `fn_trg_locacao_disponibilidade()` | Função da trigger: usa `TG_OP`, `NEW` e `OLD` para saber quais cópias recalcular |
+| `fn_sincronizar_disponibilidade(id_copia)` | Recalcula uma cópia; também serve para consertar dados antigos |
+| `uq_locacao_copia_em_aberto` | Índice `UNIQUE (id_copia) WHERE data_devolucao IS NULL` |
+
+```sql
+INSERT INTO locacao (id_cliente, id_copia, data_prevista, valor_total)
+VALUES (1, 1, CURRENT_DATE + 2, 9.00);              -- cópia 1 fica indisponível sozinha
+
+UPDATE locacao SET data_devolucao = CURRENT_DATE
+ WHERE id_copia = 1 AND data_devolucao IS NULL;      -- e volta a ficar disponível
+
+INSERT INTO locacao (id_cliente, id_copia, data_prevista, valor_total)
+VALUES (2, 3, CURRENT_DATE + 2, 9.00);
+-- ERRO se a cópia 3 já estiver alugada: viola uq_locacao_copia_em_aberto
+```
+
 ## 🔍 Exemplo de consulta
 
 Locações em aberto com dias de atraso:
@@ -172,14 +201,15 @@ ORDER BY dias_atraso DESC;
 - [x] Views para relatórios (`vw_filmes_disponiveis`, `vw_locacoes_em_aberto`, `vw_locacoes_atrasadas`, `vw_resumo_clientes`) + testes
 - [x] Funções para calcular dias de atraso e multa (`fn_dias_atraso`, `fn_calcular_multa`) + testes
 - [x] Testes das restrições do schema e da consistência dos dados + todos os testes rodando no GitHub Actions (CI com PostgreSQL)
-- [ ] Trigger que atualiza a disponibilidade da cópia automaticamente
-- [ ] Procedure para registrar locação e devolução
+- [x] Trigger que atualiza a disponibilidade da cópia automaticamente + índice único parcial (uma locação em aberto por cópia) + testes
+- [ ] Procedure para registrar locação e devolução (com mensagem de erro amigável quando a cópia já está alugada)
+- [ ] Trigger de auditoria: guardar em uma tabela de histórico quem/quando alterou locações
 - [ ] Registrar a multa cobrada na devolução (coluna ou tabela própria, usando `fn_calcular_multa`)
 - [ ] Interface em Python para consultar o banco
 
 ## 🛠️ Tecnologias
 
-PostgreSQL · SQL · PL/pgSQL (funções e testes com ASSERT) · Bash · GitHub Actions (CI)
+PostgreSQL · SQL · PL/pgSQL (funções, triggers e testes com ASSERT) · Bash · GitHub Actions (CI)
 
 ---
 Feito por **Matheus de Freitas Cunha**
