@@ -169,3 +169,51 @@ Exercício: rode `DROP TRIGGER trg_locacao_disponibilidade ON locacao;` num banc
 
 2. **A trigger já marca a cópia como indisponível. Por que ainda criar o índice único parcial?**
    Porque a trigger só *atualiza* a coluna; ela não *impede* o segundo aluguel. E uma checagem do tipo "a cópia está livre?" feita por duas sessões ao mesmo tempo pode passar nas duas (condição de corrida). O índice único é verificado pelo próprio banco de forma atômica: a segunda locação em aberto da mesma cópia sempre é recusada.
+
+---
+
+## 03/12/2026 — Procedures de locação e devolução
+
+### O que mudou
+- Novo arquivo `sql/07_procedures.sql`:
+  - `sp_registrar_locacao(id_cliente, id_copia, dias [, data_locacao] [, id_locacao INOUT])` — confere as regras, calcula valor e data prevista, grava a locação e devolve o id criado;
+  - `sp_registrar_devolucao(id_locacao [, data_devolucao] [, multa INOUT])` — confere a locação, grava a devolução e devolve a multa (calculada por `fn_calcular_multa`);
+  - `fn_prazo_maximo_dias()` — guarda o prazo máximo (7 dias) em um lugar só.
+- Regras (fictícias): prazo de 1 a 7 dias; cliente precisa existir, estar ativo e não ter locação **atrasada** em aberto; cópia precisa existir e estar livre; não dá para devolver duas vezes nem com data antes da locação.
+- Cada erro tem mensagem em português, uma dica (`HINT`) e um código padrão (`SQLSTATE`): `22023`, `P0002`, `23514` ou `55006`.
+- Novo `testes/teste_07_procedures.sql`: caminho feliz da locação e da devolução (no prazo e com atraso), limites do prazo (1 e 7 passam; 0, 8, negativo e NULL não), cada regra recusando com o código e a mensagem certos, e "chamada recusada não grava nada".
+- README: seção "Locação e devolução", comandos, tabela de testes e "Próximos passos" (dois itens novos: gravar a multa e procedure de pagamento).
+
+### Por que
+Antes, alugar era um `INSERT` cru: quem escrevesse o comando precisava calcular o valor e lembrar das regras, e se a cópia já estivesse fora recebia `duplicate key value violates unique constraint "uq_locacao_copia_em_aberto"` — mensagem que nenhum atendente entende. Agora o processo inteiro é um comando só, as regras ficam no banco (valem para qualquer aplicação) e o erro explica o que aconteceu e o que fazer.
+
+Testes que fiz além dos automáticos:
+- **Concorrência:** abri duas sessões; a primeira alugou a cópia 1 e ficou 3 s sem dar `COMMIT`; a segunda tentou alugar a mesma cópia, **esperou** o `FOR UPDATE` liberar e recebeu a mensagem amigável "já está alugada".
+- **Mutação:** desliguei a regra de atraso e o teste falhou no bloco 5.
+- O próprio teste achou um erro meu: as chamadas sem data usavam *hoje* (dezembro), então o cliente de teste já aparecia como atrasado. Corrigi passando datas fixas — teste não pode depender do dia em que roda.
+
+### Conceitos envolvidos
+- **Procedure x função:** procedure é chamada com `CALL` e representa uma ação; função é usada em `SELECT` e devolve um valor. Procedure pode dar `COMMIT`/`ROLLBACK` por dentro (não usei, para quem chama poder juntar locação + pagamento numa transação só).
+- **Parâmetro `INOUT`:** é como a procedure devolve valores. No `psql` passamos `NULL` no lugar e o resultado aparece como uma linha; dentro de PL/pgSQL é obrigatório passar uma **variável** (senão: "argument is not writable").
+- **`RAISE EXCEPTION ... USING ERRCODE, HINT`:** erro com código padrão (a aplicação decide o que fazer pelo código, sem ler o texto) e dica de solução. `RAISE NOTICE` é só informativo.
+- **Erro desfaz tudo:** se a procedure levanta exceção, nada do que ela fez fica gravado (atomicidade). O teste confere isso contando as locações antes e depois.
+- **`SELECT ... FOR UPDATE`:** trava a linha até o fim da transação. Evita a **condição de corrida** "dois atendentes conferem que a cópia está livre ao mesmo tempo". O índice único parcial continua como última defesa, e o bloco `EXCEPTION WHEN unique_violation` troca a mensagem técnica por uma amigável.
+- **`INSERT ... RETURNING`:** devolve o id gerado pelo `SERIAL` sem precisar de outro `SELECT`.
+- **`%ROWTYPE`:** variável com o formato de uma linha da tabela (usei no teste).
+- **Separação de responsabilidades:** procedure grava a locação, trigger cuida da disponibilidade, função calcula a multa. Cada peça faz uma coisa e é testada sozinha.
+
+### Para rodar hoje
+```bash
+./testes/rodar_testes.sh
+psql -d locadora -f sql/07_procedures.sql     # veja os NOTICEs e a multa de exemplo
+psql -d locadora -c "CALL sp_registrar_locacao(1, 4, 2)"   # erro amigável: cópia alugada
+psql -d locadora -c "CALL sp_registrar_locacao(2, 2, 2)"   # erro: Bruno tem locação atrasada
+```
+Exercício (concorrência): abra dois terminais com `psql -d locadora`. No primeiro: `BEGIN; CALL sp_registrar_locacao(1, 1, 2);` (sem `COMMIT`). No segundo: `CALL sp_registrar_locacao(4, 1, 2);` — repare que ele fica esperando. Volte ao primeiro e dê `COMMIT;`. O que aparece no segundo? E se no primeiro você der `ROLLBACK;`?
+
+### Perguntas de entrevista
+1. **Por que colocar regra de negócio em procedure no banco, e não só na aplicação?**
+   No banco a regra vale para qualquer sistema que grave dados (site, app, script de importação) e fica perto dos dados, o que permite travas como `FOR UPDATE` e transação atômica. O lado ruim é que lógica no banco é mais difícil de versionar e testar — por isso o projeto tem migrações numeradas e testes automáticos no CI. Muitas empresas equilibram: validações de integridade no banco, fluxo de tela na aplicação.
+
+2. **Dois atendentes tentam alugar o mesmo DVD no mesmo segundo. O que acontece?**
+   O primeiro `SELECT ... FOR UPDATE` trava a linha da cópia; o segundo fica esperando. Quando o primeiro faz `COMMIT`, o segundo continua, enxerga a locação nova e recebe "a cópia já está alugada". Se mesmo assim algo escapasse, o índice único parcial `uq_locacao_copia_em_aberto` recusaria o segundo `INSERT`, e a procedure transforma esse erro técnico numa mensagem amigável.
