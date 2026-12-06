@@ -1,0 +1,119 @@
+SELECT f.titulo,
+       f.ano_lancamento,
+       STRING_AGG(g.nome, ', ' ORDER BY g.nome) AS generos
+FROM filme f
+JOIN filme_genero fg ON fg.id_filme  = f.id_filme
+JOIN genero g        ON g.id_genero  = fg.id_genero
+GROUP BY f.id_filme, f.titulo, f.ano_lancamento
+ORDER BY f.titulo;
+        titulo         | ano_lancamento |         generos          
+-----------------------+----------------+--------------------------
+ Central do Brasil     |           1998 | Drama
+ Cidade de Deus        |           2002 | Ação, Drama
+ Divertida Mente       |           2015 | Animação, Comédia
+ Interestelar          |           2014 | Drama, Ficção Científica
+ Matrix                |           1999 | Ação, Ficção Científica
+ O Auto da Compadecida |           2000 | Comédia
+ O Iluminado           |           1980 | Suspense, Terror
+ Titanic               |           1997 | Drama, Romance
+ Toy Story             |           1995 | Animação, Comédia
+ Tropa de Elite        |           2007 | Ação, Drama
+(10 rows)
+
+SELECT f.titulo,
+       COUNT(c.id_copia)                              AS total_copias,
+       COUNT(c.id_copia) FILTER (WHERE c.disponivel)  AS disponiveis
+FROM filme f
+LEFT JOIN copia c ON c.id_filme = f.id_filme
+GROUP BY f.id_filme, f.titulo
+ORDER BY disponiveis DESC, f.titulo;
+        titulo         | total_copias | disponiveis 
+-----------------------+--------------+-------------
+ Cidade de Deus        |            2 |           2
+ Matrix                |            2 |           2
+ Toy Story             |            2 |           2
+ Tropa de Elite        |            2 |           2
+ Central do Brasil     |            1 |           1
+ Divertida Mente       |            1 |           1
+ Interestelar          |            1 |           1
+ O Auto da Compadecida |            2 |           1
+ O Iluminado           |            1 |           0
+ Titanic               |            1 |           0
+(10 rows)
+
+SELECT cl.nome,
+       f.titulo,
+       l.data_locacao,
+       l.data_prevista,
+       GREATEST(DATE '2026-11-24' - l.data_prevista, 0) AS dias_atraso
+FROM locacao l
+JOIN cliente cl ON cl.id_cliente = l.id_cliente
+JOIN copia c    ON c.id_copia    = l.id_copia
+JOIN filme f    ON f.id_filme    = c.id_filme
+WHERE l.data_devolucao IS NULL
+ORDER BY dias_atraso DESC, l.id_locacao;
+     nome     |        titulo         | data_locacao | data_prevista | dias_atraso 
+--------------+-----------------------+--------------+---------------+-------------
+ Bruno Lima   | O Auto da Compadecida | 2026-11-18   | 2026-11-20    |           4
+ Felipe Alves | O Iluminado           | 2026-11-20   | 2026-11-22    |           2
+ Carla Mendes | Titanic               | 2026-11-22   | 2026-11-25    |           0
+(3 rows)
+
+SELECT f.titulo,
+       COUNT(l.id_locacao) AS vezes_alugado
+FROM filme f
+LEFT JOIN copia c   ON c.id_filme = f.id_filme
+LEFT JOIN locacao l ON l.id_copia = c.id_copia
+GROUP BY f.id_filme, f.titulo
+ORDER BY vezes_alugado DESC, f.titulo
+LIMIT 5;
+        titulo         | vezes_alugado 
+-----------------------+---------------
+ Cidade de Deus        |             1
+ Divertida Mente       |             1
+ Interestelar          |             1
+ Matrix                |             1
+ O Auto da Compadecida |             1
+(5 rows)
+
+SELECT cl.nome,
+       COUNT(DISTINCT l.id_locacao)   AS locacoes,
+       COALESCE(SUM(p.valor), 0.00)   AS total_pago
+FROM cliente cl
+LEFT JOIN locacao l   ON l.id_cliente = cl.id_cliente
+LEFT JOIN pagamento p ON p.id_locacao = l.id_locacao
+GROUP BY cl.id_cliente, cl.nome
+ORDER BY total_pago DESC;
+      nome      | locacoes | total_pago 
+----------------+----------+------------
+ Carla Mendes   |        2 |      33.00
+ Bruno Lima     |        2 |      22.00
+ Ana Souza      |        2 |      17.50
+ Diego Ferreira |        1 |      13.00
+ Eduarda Rocha  |        1 |      11.00
+ Felipe Alves   |        1 |       0.00
+(6 rows)
+
+SELECT l.id_locacao, cl.nome, l.valor_total
+FROM locacao l
+JOIN cliente cl ON cl.id_cliente = l.id_cliente
+WHERE NOT EXISTS (SELECT 1 FROM pagamento p WHERE p.id_locacao = l.id_locacao)
+ORDER BY l.id_locacao;
+ id_locacao |     nome     | valor_total 
+------------+--------------+-------------
+          8 | Felipe Alves |       11.00
+(1 row)
+
+SELECT forma,
+       COUNT(*)    AS qtd,
+       SUM(valor)  AS total
+FROM pagamento
+GROUP BY forma
+ORDER BY total DESC;
+  forma   | qtd | total 
+----------+-----+-------
+ PIX      |   4 | 55.00
+ DEBITO   |   2 | 22.00
+ CREDITO  |   1 | 15.00
+ DINHEIRO |   1 |  4.50
+(4 rows)

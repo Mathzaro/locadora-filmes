@@ -217,3 +217,43 @@ Exercício (concorrência): abra dois terminais com `psql -d locadora`. No prime
 
 2. **Dois atendentes tentam alugar o mesmo DVD no mesmo segundo. O que acontece?**
    O primeiro `SELECT ... FOR UPDATE` trava a linha da cópia; o segundo fica esperando. Quando o primeiro faz `COMMIT`, o segundo continua, enxerga a locação nova e recebe "a cópia já está alugada". Se mesmo assim algo escapasse, o índice único parcial `uq_locacao_copia_em_aberto` recusaria o segundo `INSERT`, e a procedure transforma esse erro técnico numa mensagem amigável.
+
+---
+
+## 06/12/2026 — QA: teste de regressão (snapshot) das consultas
+
+### O que mudou
+- `sql/03_consultas.sql` era o único script **sem nenhum teste**. Agora ele tem um teste de regressão: `testes/rodar_testes.sh` roda o arquivo inteiro e compara a saída com `testes/esperado/03_consultas.out` usando `diff`. Se uma consulta mudar o resultado, a ordem das linhas ou o formato de um número, o teste falha e mostra exatamente a linha diferente.
+- A consulta 3 (dias de atraso) usava `CURRENT_DATE`, então o resultado mudava todo dia. Troquei por uma variável do psql, `:data_ref`: se ninguém informar, continua sendo hoje; o teste fixa `DATE '2026-11-24'`.
+- Para o snapshot não "piscar", toda consulta precisa de uma ordem garantida: a 3 ganhou desempate por `id_locacao` e a 6 (pendências) ganhou `ORDER BY`, que não tinha.
+- O snapshot achou um detalhe na consulta 5: cliente sem pagamento aparecia com `0` e os outros com `33.00`. `COALESCE(SUM(p.valor), 0)` → `COALESCE(SUM(p.valor), 0.00)` deixa todos com duas casas.
+- `ATUALIZAR_ESPERADO=1 ./testes/rodar_testes.sh` regrava a saída esperada quando a mudança for intencional.
+- README: tabela de testes, explicação dos dois estilos de teste, estrutura de pastas e "Próximos passos".
+
+### Por que
+Os testes com `ASSERT` conferem regras pontuais, mas ninguém conferia as consultas de relatório — dava para quebrar um `JOIN` ou um `GROUP BY` e o CI continuaria verde. Escrever um `ASSERT` para cada célula seria trabalhoso; o snapshot testa tudo de uma vez e o arquivo `.out` ainda serve de documentação ("esta consulta devolve isto").
+
+Conferi que o teste pega erro de verdade: troquei `ORDER BY total DESC` por `ASC` na consulta 7 e o script saiu com código 1 mostrando o diff; desfazendo, voltou a passar. Também conferi os números do `.out` na mão contra `02_dados.sql` (ex.: PIX = 13 + 13 + 11 + 18 = 55,00).
+
+### Conceitos envolvidos
+- **Teste de regressão / snapshot (golden file):** guarda a saída "aprovada" e compara as próximas execuções com ela. Regressão = algo que funcionava e parou de funcionar. É assim que o PostgreSQL testa a si mesmo (`pg_regress`, pastas `sql/` e `expected/`).
+- **Teste determinístico:** dá o mesmo resultado em qualquer dia e máquina. Por isso: data fixa, `ORDER BY` completo (sem `ORDER BY` o banco pode devolver as linhas em qualquer ordem) e configurações fixas no script (`LC_MESSAGES=C` para o "(3 rows)" não virar "(3 linhas)", `PGCLIENTENCODING=UTF8`, `PGDATESTYLE=ISO`).
+- **Variáveis do psql:** `-v nome=valor` na linha de comando, `\set` dentro do script, `:nome` para usar o valor e `:{?nome}` para saber se ela existe (com `\if`/`\else`/`\endif`).
+- **`COALESCE` e tipos:** o resultado assume o tipo dos argumentos; `0` vira `numeric` sem casas, `0.00` mantém duas casas.
+- **Código de saída:** `exit 1` faz o GitHub Actions marcar o job como falho. `diff -u` mostra as linhas com `-` (esperado) e `+` (obtido).
+
+### Para rodar hoje
+```bash
+./testes/rodar_testes.sh                     # repare no bloco "testes de regressão"
+less testes/esperado/03_consultas.out        # a "foto" aprovada das consultas
+psql -d locadora_teste -f sql/03_consultas.sql                               # atraso até hoje
+psql -d locadora_teste -v "data_ref=DATE '2026-11-24'" -f sql/03_consultas.sql  # atraso até 24/11
+```
+Exercício: na consulta 4, troque `LIMIT 5` por `LIMIT 3` e rode os testes. Leia o diff. Depois rode `ATUALIZAR_ESPERADO=1 ./testes/rodar_testes.sh`, veja `git diff testes/esperado/` e desfaça tudo com `git checkout sql/ testes/`.
+
+### Perguntas de entrevista
+1. **Qual a diferença entre um teste com `ASSERT` e um teste de snapshot? Quando usar cada um?**
+   O `ASSERT` verifica uma regra específica ("a multa é 9,00") e diz claramente o que quebrou. O snapshot compara a saída inteira com uma versão aprovada: cobre muita coisa com pouco esforço e é ótimo para relatórios, mas não diz se o resultado está *certo*, só se *mudou* — por isso a primeira versão precisa ser conferida na mão e todo diff de regravação precisa ser revisado. Uso `ASSERT` para regras de negócio e snapshot para consultas de relatório.
+
+2. **Seu teste passava ontem e falhou hoje sem ninguém mexer no código. O que pode ser?**
+   Teste não determinístico: algo depende do ambiente, como a data de hoje (`CURRENT_DATE`), a ordem das linhas sem `ORDER BY`, o idioma ou a configuração do servidor. A solução é fixar essas entradas — aqui, a data de referência vem por variável e toda consulta tem `ORDER BY` com desempate.

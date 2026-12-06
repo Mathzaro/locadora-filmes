@@ -89,6 +89,7 @@ O mesmo script roda no **GitHub Actions** a cada push, num PostgreSQL 16 de verd
 
 | Arquivo | O que garante |
 |---------|---------------|
+| `esperado/03_consultas.out` | **Teste de regressão (snapshot):** roda as 7 consultas de `03_consultas.sql` com uma data fixa e compara a saída inteira com a saída guardada — se uma consulta mudar o resultado, a ordem ou o formato, o `diff` aparece e o teste falha |
 | `teste_01_schema.sql` | Cada `CHECK`, `UNIQUE`, `NOT NULL` e chave estrangeira recusa dados inválidos (pela constraint certa), aceita os valores no limite e `ON DELETE CASCADE/RESTRICT` funcionam |
 | `teste_02_dados.sql` | Os dados de exemplo são coerentes entre tabelas (cópia alugada = indisponível, nenhum pagamento maior que a locação...) |
 | `teste_04_views.sql` | Resultados das views, incluindo a armadilha do JOIN duplicado |
@@ -97,6 +98,19 @@ O mesmo script roda no **GitHub Actions** a cada push, num PostgreSQL 16 de verd
 | `teste_07_procedures.sql` | Locação e devolução pelas procedures: valor, prazo (limites 1 e 7 dias), multa, e cada regra recusando com o código de erro e a mensagem certos, sem gravar nada pela metade |
 
 Os testes que inserem dados rodam dentro de `BEGIN ... ROLLBACK`, então não sujam o banco. Para rodar um só: `psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_01_schema.sql`.
+
+**Dois estilos de teste.** Os arquivos `teste_*.sql` usam `ASSERT` (cada linha diz o que espera). Já as consultas de relatório são testadas por **snapshot**, como o próprio PostgreSQL faz com o `pg_regress`: a saída esperada fica em `testes/esperado/` e o script compara com `diff`. Quando uma consulta muda **de propósito**, regrave a saída e revise o diff antes do commit:
+
+```bash
+ATUALIZAR_ESPERADO=1 ./testes/rodar_testes.sh
+git diff testes/esperado/
+```
+
+A consulta de atraso usa a variável `:data_ref` do psql (padrão: hoje), por isso o teste consegue fixar a data em 24/11/2026:
+
+```bash
+psql -d locadora -v "data_ref=DATE '2026-11-24'" -f sql/03_consultas.sql
+```
 
 ## 📁 Estrutura
 
@@ -116,6 +130,8 @@ locadora-filmes/
 │   └── 07_procedures.sql  # procedures de locação e devolução
 └── testes/
     ├── rodar_testes.sh      # recria o banco e roda todos os testes
+    ├── esperado/
+    │   └── 03_consultas.out # saída esperada das consultas (snapshot)
     ├── teste_01_schema.sql  # testes das restrições do schema
     ├── teste_02_dados.sql   # consistência dos dados de exemplo
     ├── teste_04_views.sql   # testes das views com ASSERT
@@ -234,6 +250,7 @@ ORDER BY dias_atraso DESC;
 - [x] Testes das restrições do schema e da consistência dos dados + todos os testes rodando no GitHub Actions (CI com PostgreSQL)
 - [x] Trigger que atualiza a disponibilidade da cópia automaticamente + índice único parcial (uma locação em aberto por cópia) + testes
 - [x] Procedures para registrar locação e devolução (`sp_registrar_locacao`, `sp_registrar_devolucao`) com regras de negócio, mensagens de erro amigáveis e testes
+- [x] Testes de regressão (snapshot) das consultas de `03_consultas.sql`, com data de referência fixa e saída comparada por `diff` no CI
 - [ ] Trigger de auditoria: guardar em uma tabela de histórico quem/quando alterou locações
 - [ ] Registrar a multa cobrada na devolução (coluna ou tabela própria, gravada por `sp_registrar_devolucao`)
 - [ ] Procedure de pagamento (`sp_registrar_pagamento`) que não deixa pagar mais do que o devido
