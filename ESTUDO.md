@@ -257,3 +257,47 @@ Exercício: na consulta 4, troque `LIMIT 5` por `LIMIT 3` e rode os testes. Leia
 
 2. **Seu teste passava ontem e falhou hoje sem ninguém mexer no código. O que pode ser?**
    Teste não determinístico: algo depende do ambiente, como a data de hoje (`CURRENT_DATE`), a ordem das linhas sem `ORDER BY`, o idioma ou a configuração do servidor. A solução é fixar essas entradas — aqui, a data de referência vem por variável e toda consulta tem `ORDER BY` com desempate.
+
+---
+
+## 08/12/2026 — Multa registrada na devolução
+
+### O que mudou
+- `sql/01_schema.sql`: a tabela `locacao` ganhou a coluna `valor_multa NUMERIC(8,2)` e duas restrições:
+  - `ck_locacao_multa_valor`: a multa nunca é negativa;
+  - `ck_locacao_multa_devolvida`: só existe multa em locação já devolvida (`valor_multa IS NULL OR data_devolucao IS NOT NULL`).
+- `sql/07_procedures.sql`: `sp_registrar_devolucao` agora calcula a multa **antes** e grava a data de devolução e a multa **no mesmo `UPDATE`**.
+- `sql/02_dados.sql`: as locações devolvidas dos dados de exemplo ganharam a multa (só a locação 2 do Bruno voltou atrasada: 1 dia × R$ 6,00 × 1,5 = R$ 9,00).
+- `sql/04_views.sql`: `vw_resumo_clientes` ganhou `total_multas`, e o saldo devedor virou *locações + multas cobradas − pagamentos*. Também troquei `COALESCE(..., 0)` por `COALESCE(..., 0.00)` para todo mundo sair com duas casas (o Felipe aparecia com `0` e os outros com `9.00`).
+- Testes novos: restrições da multa (`teste_01`), multa gravada = multa calculada nos dados (`teste_02`), soma de multas e saldo na view (`teste_04`), multa gravada pela procedure e que **não muda** quando a diária é reajustada (`teste_07`).
+
+### Por que
+Até ontem a multa só era *calculada* (`fn_calcular_multa`), nunca *guardada*. O problema: o cálculo usa a diária **atual** do filme. Se a locadora reajustasse o preço de Matrix amanhã, a multa de uma devolução da semana passada "mudaria" sozinha — e o relatório de quanto o cliente deve ficaria errado. Valor cobrado é um **fato histórico**: tem que ser gravado no momento em que aconteceu (igual ao preço num item de nota fiscal, que não muda quando o produto sobe de preço).
+
+Conferi que os testes pegam o erro de verdade: troquei `valor_multa = p_multa` por `valor_multa = NULL` na procedure e o `teste_07` falhou na hora ("Devolução no prazo deveria gravar multa 0,00"); desfazendo, voltou a passar.
+
+Escolhi uma **coluna** em `locacao` (e não uma tabela de multas) porque cada locação tem no máximo uma multa. Se um dia houver vários tipos de cobrança (dano no disco, perda), aí vale uma tabela `cobranca` própria.
+
+### Conceitos envolvidos
+- **Dado calculado × dado registrado (snapshot de valor):** cálculo serve para "quanto vai dar"; o que já foi cobrado precisa ser gravado. Isso é uma **desnormalização consciente**: o valor poderia ser recalculado, mas o recálculo daria outra resposta depois de um reajuste.
+- **`NULL` com significado:** `NULL` = ainda não cobrada; `0.00` = cobrada e deu zero. São coisas diferentes, e o teste confere as duas.
+- **`CHECK` envolvendo duas colunas:** `ck_locacao_multa_devolvida` amarra a multa à devolução. Se alguém "desfizer" uma devolução sem limpar a multa, o banco recusa.
+- **Atomicidade:** data de devolução e multa no mesmo `UPDATE` — não existe um instante em que a locação está devolvida sem multa.
+- **`DROP VIEW` + `CREATE VIEW`:** `CREATE OR REPLACE VIEW` só aceita colunas novas **no fim**; para colocar `total_multas` no meio, é preciso apagar e recriar.
+- **`COALESCE` e `SUM` com `NULL`:** `SUM` ignora `NULL`; o `COALESCE` deixa explícito que multa não cobrada conta como zero.
+
+### Para rodar hoje
+```bash
+./testes/rodar_testes.sh
+psql -d locadora -f sql/07_procedures.sql          # veja a multa gravada no exemplo
+psql -d locadora -c "SELECT id_locacao, data_prevista, data_devolucao, valor_multa FROM locacao ORDER BY 1"
+psql -d locadora -c "SELECT nome, total_multas, total_pago, saldo_devedor FROM vw_resumo_clientes"
+```
+Exercício: dentro de `BEGIN; ... ROLLBACK;`, faça `UPDATE filme SET valor_diaria = 10 WHERE titulo = 'Matrix';` e compare `fn_calcular_multa(2)` com o `valor_multa` da locação 2. Qual dos dois o Bruno deve pagar? Por quê?
+
+### Perguntas de entrevista
+1. **Se a multa pode ser calculada a partir dos dados, por que gravar? Isso não é redundância?**
+   É uma redundância de propósito. O cálculo depende da diária atual do filme, que pode mudar; o valor cobrado na devolução é um fato que não pode mudar depois. Por isso grava-se o valor no momento da transação — o mesmo motivo pelo qual um pedido guarda o preço do produto em vez de buscar o preço atual.
+
+2. **Como você garante no banco que não existe multa para uma locação que ainda não voltou?**
+   Com uma restrição `CHECK` que olha duas colunas: `valor_multa IS NULL OR data_devolucao IS NOT NULL`. Ela vale para qualquer `INSERT`/`UPDATE`, venha da procedure, de um script ou de outro sistema. Outra `CHECK` impede multa negativa, e o teste confere que cada uma recusa o caso errado pelo nome da constraint.

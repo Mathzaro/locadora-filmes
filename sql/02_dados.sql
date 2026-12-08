@@ -53,16 +53,19 @@ INSERT INTO cliente (nome, cpf, email, telefone, data_cadastro) VALUES
 ('Felipe Alves',     '66666666666', NULL,                      '(44) 99999-0006', '2026-08-15');
 
 -- Locações: algumas já devolvidas, outras em aberto e uma atrasada
-INSERT INTO locacao (id_cliente, id_copia, data_locacao, data_prevista, data_devolucao, valor_total) VALUES
-(1,  1, '2026-11-01', '2026-11-03', '2026-11-03', 13.00),
-(2,  6, '2026-11-02', '2026-11-04', '2026-11-05', 12.00),
-(3,  8, '2026-11-05', '2026-11-07', '2026-11-07', 15.00),
-(1,  9, '2026-11-10', '2026-11-11', '2026-11-11',  4.50),
-(4, 12, '2026-11-12', '2026-11-14', '2026-11-14', 13.00),
-(5, 14, '2026-11-15', '2026-11-17', '2026-11-16', 11.00),
-(2,  4, '2026-11-18', '2026-11-20', NULL,          10.00),
-(6, 11, '2026-11-20', '2026-11-22', NULL,         11.00),
-(3, 15, '2026-11-22', '2026-11-25', NULL,         18.00);
+-- valor_multa: multa cobrada na devolução (diária x 1,5 por dia de
+-- atraso, regra de 05_funcoes.sql). Só a locação 2 voltou atrasada:
+-- 1 dia x R$ 6,00 (Matrix) x 1,5 = R$ 9,00. Em aberto = NULL.
+INSERT INTO locacao (id_cliente, id_copia, data_locacao, data_prevista, data_devolucao, valor_total, valor_multa) VALUES
+(1,  1, '2026-11-01', '2026-11-03', '2026-11-03', 13.00, 0.00),
+(2,  6, '2026-11-02', '2026-11-04', '2026-11-05', 12.00, 9.00),
+(3,  8, '2026-11-05', '2026-11-07', '2026-11-07', 15.00, 0.00),
+(1,  9, '2026-11-10', '2026-11-11', '2026-11-11',  4.50, 0.00),
+(4, 12, '2026-11-12', '2026-11-14', '2026-11-14', 13.00, 0.00),
+(5, 14, '2026-11-15', '2026-11-17', '2026-11-16', 11.00, 0.00),
+(2,  4, '2026-11-18', '2026-11-20', NULL,          10.00, NULL),
+(6, 11, '2026-11-20', '2026-11-22', NULL,          11.00, NULL),
+(3, 15, '2026-11-22', '2026-11-25', NULL,          18.00, NULL);
 
 -- Marca como indisponíveis as cópias que ainda não voltaram
 UPDATE copia SET disponivel = FALSE

@@ -34,13 +34,14 @@ INSERT INTO copia (id_copia, id_filme, midia, disponivel) VALUES
 (9002, 9002, 'DVD',     FALSE),
 (9003, 9002, 'BLU-RAY', TRUE);
 
-INSERT INTO locacao (id_locacao, id_cliente, id_copia, data_locacao, data_prevista, data_devolucao, valor_total) VALUES
--- atrasada há 3 dias
-(9001, 9001, 9001, CURRENT_DATE - 5, CURRENT_DATE - 3, NULL, 20.00),
+INSERT INTO locacao (id_locacao, id_cliente, id_copia, data_locacao, data_prevista, data_devolucao, valor_total, valor_multa) VALUES
+-- atrasada há 3 dias (multa ainda não cobrada: NULL)
+(9001, 9001, 9001, CURRENT_DATE - 5, CURRENT_DATE - 3, NULL, 20.00, NULL),
 -- em aberto, mas ainda dentro do prazo
-(9002, 9001, 9002, CURRENT_DATE - 1, CURRENT_DATE + 2, NULL,  8.00),
--- já devolvida: não pode aparecer como em aberto
-(9003, 9001, 9003, CURRENT_DATE - 9, CURRENT_DATE - 8, CURRENT_DATE - 8, 4.00);
+(9002, 9001, 9002, CURRENT_DATE - 1, CURRENT_DATE + 2, NULL,  8.00, NULL),
+-- já devolvida: não pode aparecer como em aberto. A multa de R$ 3,00
+-- é inventada só para conferir a soma (a view não recalcula multa)
+(9003, 9001, 9003, CURRENT_DATE - 9, CURRENT_DATE - 8, CURRENT_DATE - 8, 4.00, 3.00);
 
 -- Dois pagamentos para a mesma locação (testa a duplicação em JOIN)
 INSERT INTO pagamento (id_locacao, valor, forma) VALUES
@@ -99,11 +100,12 @@ BEGIN
     ASSERT r.qtd_locacoes = 3,    'Cliente 9001 deveria ter 3 locações';
     ASSERT r.em_aberto    = 2,    'Cliente 9001 deveria ter 2 locações em aberto';
     ASSERT r.total_locado = 32.00, 'Total locado deveria ser 20 + 8 + 4 = 32 (sem duplicar)';
+    ASSERT r.total_multas = 3.00, 'Total de multas deveria ser 3 (multa NULL das abertas conta como 0)';
     ASSERT r.total_pago   = 14.00, 'Total pago deveria ser 5 + 5 + 4 = 14';
-    ASSERT r.saldo_devedor = 18.00, 'Saldo devedor deveria ser 32 - 14 = 18';
+    ASSERT r.saldo_devedor = 21.00, 'Saldo devedor deveria ser 32 + 3 - 14 = 21';
 
     SELECT * INTO r FROM vw_resumo_clientes WHERE id_cliente = 9002;
-    ASSERT r.qtd_locacoes = 0 AND r.total_pago = 0 AND r.saldo_devedor = 0,
+    ASSERT r.qtd_locacoes = 0 AND r.total_multas = 0 AND r.total_pago = 0 AND r.saldo_devedor = 0,
         'Cliente sem locação deveria aparecer com tudo zerado';
 
     -- Conferência geral: a soma da view bate com as tabelas originais
@@ -111,6 +113,8 @@ BEGIN
         'Soma de total_locado da view diferente da tabela locacao';
     ASSERT (SELECT SUM(total_pago) FROM vw_resumo_clientes) = (SELECT SUM(valor) FROM pagamento),
         'Soma de total_pago da view diferente da tabela pagamento';
+    ASSERT (SELECT SUM(total_multas) FROM vw_resumo_clientes) = (SELECT SUM(valor_multa) FROM locacao),
+        'Soma de total_multas da view diferente da coluna valor_multa';
 END $$;
 
 ROLLBACK;

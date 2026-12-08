@@ -188,9 +188,27 @@ BEGIN
     -- (o histórico é importante; o certo é marcar ativo = FALSE)
     PERFORM pg_temp.espera_erro($q$DELETE FROM cliente WHERE id_cliente = 9201$q$, 'locacao_id_cliente_fkey');
 
-    -- casos válidos no limite: devolver e prever para o mesmo dia da locação, valor zero
-    INSERT INTO locacao (id_locacao, id_cliente, id_copia, data_locacao, data_prevista, data_devolucao, valor_total)
-    VALUES (9202, 9201, 9201, DATE '2026-11-10', DATE '2026-11-10', DATE '2026-11-10', 0);
+    -- multa negativa (a cópia 9202 está livre; data de devolução preenchida)
+    PERFORM pg_temp.espera_erro(
+        $q$INSERT INTO locacao (id_cliente, id_copia, data_locacao, data_prevista, data_devolucao, valor_total, valor_multa)
+           VALUES (9201, 9202, DATE '2026-11-10', DATE '2026-11-11', DATE '2026-11-12', 5, -1)$q$,
+        'ck_locacao_multa_valor');
+
+    -- multa registrada numa locação que ainda não foi devolvida
+    PERFORM pg_temp.espera_erro(
+        $q$UPDATE locacao SET valor_multa = 3.00 WHERE id_locacao = 9201$q$,
+        'ck_locacao_multa_devolvida');
+
+    -- casos válidos no limite: devolver e prever para o mesmo dia da locação,
+    -- valor zero e multa zero (devolveu no prazo)
+    INSERT INTO locacao (id_locacao, id_cliente, id_copia, data_locacao, data_prevista, data_devolucao, valor_total, valor_multa)
+    VALUES (9202, 9201, 9201, DATE '2026-11-10', DATE '2026-11-10', DATE '2026-11-10', 0, 0);
+
+    -- desfazer uma devolução sem limpar a multa também é recusado:
+    -- a multa só existe enquanto a devolução existe
+    PERFORM pg_temp.espera_erro(
+        $q$UPDATE locacao SET data_devolucao = NULL WHERE id_locacao = 9202$q$,
+        'ck_locacao_multa_devolvida');
 END $$;
 
 -- ---------- pagamento ----------

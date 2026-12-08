@@ -11,7 +11,7 @@
 --
 -- Só faz SELECT: não altera nada no banco.
 --
--- Rodar (depois de 01 e 02):
+-- Rodar (depois de 01 a 05; usa fn_calcular_multa):
 --   psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_02_dados.sql
 -- =============================================================
 
@@ -86,6 +86,20 @@ BEGIN
         JOIN locacao l ON l.id_locacao = p.id_locacao
         WHERE p.data_pagamento < l.data_locacao
     ), 'Existe pagamento com data anterior à locação';
+
+    -- Multa gravada nas locações devolvidas = regra de fn_calcular_multa
+    -- (os dados de exemplo foram digitados à mão; aqui conferimos a conta)
+    ASSERT NOT EXISTS (
+        SELECT 1 FROM locacao
+        WHERE data_devolucao IS NOT NULL
+          AND valor_multa IS DISTINCT FROM fn_calcular_multa(id_locacao)
+    ), 'Existe locação devolvida com multa gravada diferente da regra';
+
+    -- Locação em aberto ainda não tem multa cobrada
+    ASSERT NOT EXISTS (
+        SELECT 1 FROM locacao
+        WHERE data_devolucao IS NULL AND valor_multa IS NOT NULL
+    ), 'Existe locação em aberto com multa registrada';
 
     -- Cliente não pode alugar antes de se cadastrar
     ASSERT NOT EXISTS (

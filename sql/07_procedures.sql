@@ -26,7 +26,10 @@
 -- Regras da devolução:
 --   * a locação precisa existir e não pode já ter sido devolvida;
 --   * a data de devolução não pode ser antes da data da locação;
---   * a multa é calculada por fn_calcular_multa (05_funcoes.sql).
+--   * a multa é calculada por fn_calcular_multa (05_funcoes.sql)
+--     e GRAVADA em locacao.valor_multa junto com a data de
+--     devolução: o valor cobrado fica registrado mesmo que a taxa
+--     ou a diária do filme mudem depois.
 --
 -- A disponibilidade da cópia NÃO é atualizada aqui: quem faz isso
 -- é a trigger de 06_triggers.sql. Cada peça faz uma coisa só.
@@ -183,7 +186,8 @@ $$;
 -- Parâmetros:
 --   p_id_locacao     -> a locação que está sendo encerrada
 --   p_data_devolucao -> padrão: hoje
---   p_multa          -> INOUT: a procedure devolve a multa (R$)
+--   p_multa          -> INOUT: a procedure devolve a multa (R$),
+--                       a mesma que fica gravada em valor_multa
 -- -------------------------------------------------------------
 CREATE OR REPLACE PROCEDURE sp_registrar_devolucao(
     p_id_locacao     INT,
@@ -223,13 +227,18 @@ BEGIN
                                    to_char(v_data_locacao, 'DD/MM/YYYY'));
     END IF;
 
-    -- A trigger trg_locacao_disponibilidade libera a cópia sozinha
-    UPDATE locacao
-       SET data_devolucao = p_data_devolucao
-     WHERE id_locacao = p_id_locacao;
+    -- Mesma regra de multa dos relatórios: uma função só.
+    -- A locação ainda está em aberto, então informar a data de
+    -- devolução como "data de referência" conta o atraso até ela.
+    p_multa := fn_calcular_multa(p_id_locacao, p_data_devolucao);
 
-    -- Mesma regra de multa dos relatórios: uma função só
-    p_multa := fn_calcular_multa(p_id_locacao);
+    -- Grava a devolução e a multa no MESMO UPDATE: ou as duas
+    -- informações ficam registradas, ou nenhuma (atomicidade).
+    -- A trigger trg_locacao_disponibilidade libera a cópia sozinha.
+    UPDATE locacao
+       SET data_devolucao = p_data_devolucao,
+           valor_multa    = p_multa
+     WHERE id_locacao = p_id_locacao;
 
     IF p_multa > 0 THEN
         RAISE NOTICE 'Devolução da locação % registrada com atraso. Multa: R$ %.',
@@ -255,6 +264,11 @@ SELECT id_copia, disponivel FROM copia WHERE id_copia = 1;
 
 -- Devolução 5 dias depois: 2 dias de atraso => mostra a multa
 CALL sp_registrar_devolucao(currval('locacao_id_locacao_seq')::INT, CURRENT_DATE + 5, NULL);
+
+-- A multa ficou gravada na própria locação
+SELECT id_locacao, data_devolucao, valor_total, valor_multa
+  FROM locacao
+ WHERE id_locacao = currval('locacao_id_locacao_seq');
 
 -- Tentar alugar uma cópia que já está alugada (cópia 4, locação 7)
 -- daria o erro amigável abaixo (descomente para ver):

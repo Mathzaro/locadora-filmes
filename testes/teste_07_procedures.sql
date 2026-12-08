@@ -10,7 +10,9 @@
 --   * cada regra de negócio recusa o caso errado com o SQLSTATE
 --     certo e uma mensagem que um atendente entende;
 --   * os limites do prazo (1 e 7 dias passam; 0 e 8 não);
---   * uma chamada recusada não deixa nada gravado pela metade.
+--   * uma chamada recusada não deixa nada gravado pela metade;
+--   * a multa fica GRAVADA na locação (valor_multa) e não muda
+--     depois, mesmo que a diária do filme seja reajustada.
 --
 -- Datas fixas (novembro/2026) para o resultado não depender do dia
 -- em que o teste roda.
@@ -192,6 +194,8 @@ BEGIN
     CALL sp_registrar_devolucao(v_id, DATE '2026-11-12', v_multa);
 
     ASSERT v_multa = 0, 'Devolução antes do prazo não tem multa';
+    ASSERT (SELECT valor_multa FROM locacao WHERE id_locacao = v_id) = 0.00,
+        'Devolução no prazo deveria gravar multa 0,00 (e não NULL)';
     ASSERT (SELECT data_devolucao FROM locacao WHERE id_locacao = v_id) = DATE '2026-11-12',
         'Data de devolução não foi gravada';
     ASSERT pg_temp.livre(9701), 'Depois da devolução a cópia deveria ficar disponível';
@@ -208,6 +212,8 @@ BEGIN
     CALL sp_registrar_devolucao(9701, DATE '2026-11-08', v_multa);
     ASSERT v_multa = 30.00, format('Multa deveria ser 30.00, veio %s', v_multa);
     ASSERT v_multa = fn_calcular_multa(9701), 'A procedure deveria usar a mesma regra de fn_calcular_multa';
+    ASSERT (SELECT valor_multa FROM locacao WHERE id_locacao = 9701) = 30.00,
+        'A multa devolvida pela procedure deveria ficar gravada em valor_multa';
     ASSERT pg_temp.livre(9705), 'A cópia 9705 deveria ficar disponível';
 
     -- o cliente 9703 também está com a cópia 9704 (bloco 5, prevista
@@ -236,6 +242,22 @@ BEGIN
                (SELECT id_locacao FROM locacao WHERE id_copia = 9705 AND data_devolucao IS NULL),
                '2026-11-09'),
         '22023', 'Data de devolução inválida');
+END $$;
+
+-- ---------- 10) A multa gravada não muda depois ----------
+DO $$
+BEGIN
+    -- a tentativa recusada do bloco 9 (devolver de novo) não mexeu na multa
+    ASSERT (SELECT valor_multa FROM locacao WHERE id_locacao = 9701) = 30.00,
+        'Uma devolução recusada não pode alterar a multa já gravada';
+
+    -- Reajuste da diária: R$ 4,00 -> R$ 6,00. O CÁLCULO muda
+    -- (5 dias x 6,00 x 1,5 = 45,00), mas o valor COBRADO na
+    -- devolução continua 30,00 — é por isso que a multa é gravada.
+    UPDATE filme SET valor_diaria = 6.00 WHERE id_filme = 9701;
+    ASSERT fn_calcular_multa(9701) = 45.00, 'Depois do reajuste o cálculo deveria dar 45.00';
+    ASSERT (SELECT valor_multa FROM locacao WHERE id_locacao = 9701) = 30.00,
+        'O reajuste da diária não pode mudar a multa já cobrada';
 END $$;
 
 ROLLBACK;

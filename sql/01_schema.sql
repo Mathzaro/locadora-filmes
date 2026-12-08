@@ -72,9 +72,17 @@ CREATE TABLE locacao (
     data_prevista     DATE         NOT NULL,
     data_devolucao    DATE,
     valor_total       NUMERIC(8,2) NOT NULL,
+    -- Multa cobrada na devolução, "congelada" no momento em que a
+    -- cópia voltou (gravada por sp_registrar_devolucao, 07_procedures.sql).
+    -- NULL = nenhuma multa registrada ainda (locação em aberto).
+    valor_multa       NUMERIC(8,2),
     CONSTRAINT ck_locacao_prevista  CHECK (data_prevista  >= data_locacao),
     CONSTRAINT ck_locacao_devolucao CHECK (data_devolucao IS NULL OR data_devolucao >= data_locacao),
-    CONSTRAINT ck_locacao_valor     CHECK (valor_total >= 0)
+    CONSTRAINT ck_locacao_valor     CHECK (valor_total >= 0),
+    -- multa nunca é negativa (zero = devolveu no prazo)
+    CONSTRAINT ck_locacao_multa_valor     CHECK (valor_multa >= 0),
+    -- só existe multa cobrada em locação que já foi devolvida
+    CONSTRAINT ck_locacao_multa_devolvida CHECK (valor_multa IS NULL OR data_devolucao IS NOT NULL)
 );
 
 -- Pagamentos referentes a uma locação

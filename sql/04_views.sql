@@ -79,13 +79,25 @@ WHERE dias_atraso > 0;
 --    pagamento no MESMO JOIN duplica valores (uma locação com 2
 --    pagamentos apareceria 2 vezes). Por isso cada soma é feita
 --    separadamente em uma subconsulta e só depois juntada.
+--
+--    total_multas: só as multas JÁ COBRADAS (gravadas na devolução,
+--    coluna valor_multa). A multa de quem ainda está com o filme
+--    continua crescendo todo dia; ela aparece na cobrança
+--    (fn_calcular_multa) e entra no saldo quando a cópia voltar.
+--
+--    DROP antes do CREATE: CREATE OR REPLACE VIEW não deixa mudar
+--    a ordem das colunas de uma view que já existe.
 -- -------------------------------------------------------------
-CREATE OR REPLACE VIEW vw_resumo_clientes AS
+DROP VIEW IF EXISTS vw_resumo_clientes;
+CREATE VIEW vw_resumo_clientes AS
 WITH locacoes AS (
     SELECT id_cliente,
            COUNT(*)                                        AS qtd_locacoes,
            COUNT(*) FILTER (WHERE data_devolucao IS NULL)  AS em_aberto,
-           SUM(valor_total)                                AS total_locado
+           SUM(valor_total)                                AS total_locado,
+           -- COALESCE: locação em aberto tem multa NULL; conta como 0.00
+           -- (0.00 e não 0, para o resultado sair sempre com 2 casas)
+           SUM(COALESCE(valor_multa, 0.00))                AS total_multas
     FROM locacao
     GROUP BY id_cliente
 ),
@@ -100,9 +112,12 @@ SELECT cl.id_cliente,
        cl.nome,
        COALESCE(lo.qtd_locacoes, 0)                           AS qtd_locacoes,
        COALESCE(lo.em_aberto, 0)                              AS em_aberto,
-       COALESCE(lo.total_locado, 0)                           AS total_locado,
-       COALESCE(pg.total_pago, 0)                             AS total_pago,
-       COALESCE(lo.total_locado, 0) - COALESCE(pg.total_pago, 0) AS saldo_devedor
+       COALESCE(lo.total_locado, 0.00)                        AS total_locado,
+       COALESCE(lo.total_multas, 0.00)                        AS total_multas,
+       COALESCE(pg.total_pago, 0.00)                          AS total_pago,
+       -- saldo = (locações + multas cobradas) - pagamentos
+       COALESCE(lo.total_locado, 0) + COALESCE(lo.total_multas, 0)
+           - COALESCE(pg.total_pago, 0.00)                      AS saldo_devedor
 FROM cliente cl
 LEFT JOIN locacoes   lo ON lo.id_cliente = cl.id_cliente
 LEFT JOIN pagamentos pg ON pg.id_cliente = cl.id_cliente;
@@ -122,7 +137,7 @@ SELECT cliente, telefone, titulo, dias_atraso
 FROM vw_locacoes_atrasadas
 ORDER BY dias_atraso DESC;
 
-SELECT nome, qtd_locacoes, total_locado, total_pago, saldo_devedor
+SELECT nome, qtd_locacoes, total_locado, total_multas, total_pago, saldo_devedor
 FROM vw_resumo_clientes
 WHERE saldo_devedor > 0
 ORDER BY saldo_devedor DESC;

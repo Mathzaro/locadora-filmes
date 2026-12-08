@@ -43,7 +43,9 @@ erDiagram
               int id_cliente FK
               int id_copia FK
               date data_prevista
-              date data_devolucao }
+              date data_devolucao
+              numeric valor_total
+              numeric valor_multa }
     PAGAMENTO { int id_pagamento PK
                 int id_locacao FK
                 numeric valor
@@ -90,12 +92,12 @@ O mesmo script roda no **GitHub Actions** a cada push, num PostgreSQL 16 de verd
 | Arquivo | O que garante |
 |---------|---------------|
 | `esperado/03_consultas.out` | **Teste de regressão (snapshot):** roda as 7 consultas de `03_consultas.sql` com uma data fixa e compara a saída inteira com a saída guardada — se uma consulta mudar o resultado, a ordem ou o formato, o `diff` aparece e o teste falha |
-| `teste_01_schema.sql` | Cada `CHECK`, `UNIQUE`, `NOT NULL` e chave estrangeira recusa dados inválidos (pela constraint certa), aceita os valores no limite e `ON DELETE CASCADE/RESTRICT` funcionam |
-| `teste_02_dados.sql` | Os dados de exemplo são coerentes entre tabelas (cópia alugada = indisponível, nenhum pagamento maior que a locação...) |
+| `teste_01_schema.sql` | Cada `CHECK` (incluindo as regras da multa), `UNIQUE`, `NOT NULL` e chave estrangeira recusa dados inválidos (pela constraint certa), aceita os valores no limite e `ON DELETE CASCADE/RESTRICT` funcionam |
+| `teste_02_dados.sql` | Os dados de exemplo são coerentes entre tabelas (cópia alugada = indisponível, nenhum pagamento maior que a locação, multa gravada = multa calculada...) |
 | `teste_04_views.sql` | Resultados das views, incluindo a armadilha do JOIN duplicado |
 | `teste_05_funcoes.sql` | Cálculo de atraso e multa, erros e consistência com as views |
 | `teste_06_triggers.sql` | A cópia fica indisponível/disponível sozinha ao locar, devolver, trocar de cópia ou apagar, e o banco recusa duas locações em aberto da mesma cópia |
-| `teste_07_procedures.sql` | Locação e devolução pelas procedures: valor, prazo (limites 1 e 7 dias), multa, e cada regra recusando com o código de erro e a mensagem certos, sem gravar nada pela metade |
+| `teste_07_procedures.sql` | Locação e devolução pelas procedures: valor, prazo (limites 1 e 7 dias), multa gravada (e que não muda com reajuste da diária), e cada regra recusando com o código de erro e a mensagem certos, sem gravar nada pela metade |
 
 Os testes que inserem dados rodam dentro de `BEGIN ... ROLLBACK`, então não sujam o banco. Para rodar um só: `psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_01_schema.sql`.
 
@@ -147,7 +149,7 @@ locadora-filmes/
 | `vw_filmes_disponiveis` | Filmes com pelo menos uma cópia livre, com gêneros e quantidade de cópias |
 | `vw_locacoes_em_aberto` | Locações ainda não devolvidas, com dias de atraso calculados |
 | `vw_locacoes_atrasadas` | Lista de cobrança (com telefone) — view construída sobre a anterior |
-| `vw_resumo_clientes` | Total locado, total pago e saldo devedor de cada cliente |
+| `vw_resumo_clientes` | Total locado, multas cobradas, total pago e saldo devedor de cada cliente |
 
 ```sql
 SELECT cliente, telefone, titulo, dias_atraso
@@ -174,6 +176,25 @@ ORDER BY multa DESC;
 
 -- simulação: quanto a locação 7 vai dever se voltar em 30/11?
 SELECT fn_calcular_multa(7, DATE '2026-11-30');
+```
+
+### Multa registrada na devolução
+
+Calcular a multa na hora serve para a **cobrança** de quem ainda está com o filme. Mas, depois que a cópia volta, a multa vira um **valor cobrado** — e precisa ficar registrado. Por isso `sp_registrar_devolucao` grava a multa na coluna `locacao.valor_multa`, no mesmo `UPDATE` da data de devolução.
+
+- Se a diária do filme for reajustada (ou a taxa mudar) depois, `fn_calcular_multa` passa a dar outro número, mas `valor_multa` continua com o que foi cobrado — o teste prova isso.
+- `NULL` = locação em aberto (multa ainda não cobrada); `0.00` = devolveu no prazo.
+- Duas restrições protegem a coluna: `ck_locacao_multa_valor` (nunca negativa) e `ck_locacao_multa_devolvida` (só existe multa em locação devolvida).
+- `vw_resumo_clientes` ganhou `total_multas`, e o saldo devedor passou a ser **locações + multas cobradas − pagamentos**. Nos dados de exemplo, o Bruno pagou a locação atrasada mas ainda deve R$ 9,00 de multa.
+
+```sql
+SELECT id_locacao, data_prevista, data_devolucao, valor_total, valor_multa
+FROM locacao
+WHERE valor_multa > 0;
+
+SELECT nome, total_locado, total_multas, total_pago, saldo_devedor
+FROM vw_resumo_clientes
+WHERE saldo_devedor > 0;
 ```
 
 ## ⚙️ Disponibilidade automática (trigger)
@@ -209,7 +230,7 @@ Em vez de escrever `INSERT`s e `UPDATE`s na mão, o atendimento usa dois comando
 CALL sp_registrar_locacao(1, 2, 3);   -- cliente 1 leva a cópia 2 por 3 dias
 -- NOTICE:  Locação 10 registrada: "Cidade de Deus" para Ana Souza, devolver até 06/12/2026. Valor: R$ 19.50.
 
-CALL sp_registrar_devolucao(10);       -- devolve hoje e mostra a multa (se houver)
+CALL sp_registrar_devolucao(10);       -- devolve hoje, mostra e grava a multa (se houver)
 
 CALL sp_registrar_locacao(1, 4, 2);   -- cópia que já está fora
 -- ERROR:  A cópia 4 de "O Auto da Compadecida" já está alugada (devolução prevista para 20/11/2026).
@@ -224,7 +245,7 @@ CALL sp_registrar_locacao(1, 4, 2);   -- cópia que já está fora
 | Cópia não pode estar alugada | `55006` object_in_use |
 | Locação não pode ser devolvida duas vezes, nem antes da data da locação | `23514` / `22023` |
 
-- O valor é calculado pelo banco (`diária × dias`) e a multa vem de `fn_calcular_multa` — a mesma regra dos relatórios.
+- O valor é calculado pelo banco (`diária × dias`) e a multa vem de `fn_calcular_multa` — a mesma regra dos relatórios — e fica gravada em `locacao.valor_multa`.
 - A cópia é travada com `SELECT ... FOR UPDATE`: se dois atendentes tentarem alugar o mesmo DVD ao mesmo tempo, o segundo espera e recebe a mensagem amigável (testado com duas sessões).
 - A disponibilidade continua sendo responsabilidade da trigger; a procedure só grava a locação.
 
@@ -252,8 +273,8 @@ ORDER BY dias_atraso DESC;
 - [x] Procedures para registrar locação e devolução (`sp_registrar_locacao`, `sp_registrar_devolucao`) com regras de negócio, mensagens de erro amigáveis e testes
 - [x] Testes de regressão (snapshot) das consultas de `03_consultas.sql`, com data de referência fixa e saída comparada por `diff` no CI
 - [ ] Trigger de auditoria: guardar em uma tabela de histórico quem/quando alterou locações
-- [ ] Registrar a multa cobrada na devolução (coluna ou tabela própria, gravada por `sp_registrar_devolucao`)
-- [ ] Procedure de pagamento (`sp_registrar_pagamento`) que não deixa pagar mais do que o devido
+- [x] Registrar a multa cobrada na devolução (coluna `valor_multa`, gravada por `sp_registrar_devolucao`) + saldo com multas em `vw_resumo_clientes` + testes
+- [ ] Procedure de pagamento (`sp_registrar_pagamento`) que não deixa pagar mais do que o devido (valor da locação + multa gravada)
 - [ ] Interface em Python para consultar o banco
 
 ## 🛠️ Tecnologias
