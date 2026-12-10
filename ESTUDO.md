@@ -301,3 +301,42 @@ Exercício: dentro de `BEGIN; ... ROLLBACK;`, faça `UPDATE filme SET valor_diar
 
 2. **Como você garante no banco que não existe multa para uma locação que ainda não voltou?**
    Com uma restrição `CHECK` que olha duas colunas: `valor_multa IS NULL OR data_devolucao IS NOT NULL`. Ela vale para qualquer `INSERT`/`UPDATE`, venha da procedure, de um script ou de outro sistema. Outra `CHECK` impede multa negativa, e o teste confere que cada uma recusa o caso errado pelo nome da constraint.
+
+---
+
+## 10/12/2026 — Procedure de pagamento (sem pagar a mais)
+
+### O que mudou
+- Novo script `sql/08_pagamentos.sql` com:
+  - `fn_saldo_locacao(id_locacao)`: quanto falta pagar de uma locação = diárias (`valor_total`) + multa gravada (`valor_multa`) − soma dos pagamentos. Devolve `NULL` se a locação não existir.
+  - `sp_registrar_pagamento(id_locacao, valor, forma, data, INOUT id_pagamento, INOUT saldo_restante)`: grava o pagamento só se o valor couber no saldo. Aceita pagamento parcial, padroniza a forma (`' pix '` vira `PIX`) e devolve o saldo que sobrou.
+- Novo teste `testes/teste_08_pagamentos.sql`: saldo nos dados de exemplo (o Bruno deve R$ 9,00 de multa, o Felipe R$ 11,00), pagamento parcial e quitação, o limite exato (pagar o saldo passa, 1 centavo a mais não), cada entrada inválida com o SQLSTATE certo, a multa virando saldo depois da devolução e a soma dos saldos por locação batendo com `vw_resumo_clientes`.
+- README: seção "Pagamentos", tabela de testes, estrutura e próximos passos.
+
+### Por que
+Desde a última etapa a multa fica gravada na locação, então dava para responder "quanto este cliente deve?". Faltava o outro lado: impedir que o caixa receba **mais** do que o devido. O `CHECK (valor > 0)` da tabela não ajuda, porque um `CHECK` só enxerga a linha que está sendo gravada; o devido depende da locação e dos pagamentos anteriores (outras linhas, outras tabelas). Regra que cruza tabelas fica numa procedure (ou numa trigger).
+
+Conferi que o teste pega erro de verdade: troquei `IF p_valor > v_saldo` por `IF p_valor > v_saldo + 1` e o `teste_08` falhou no pagamento de R$ 10,01; desfazendo, passou. Também testei a concorrência com duas sessões do psql pagando os mesmos R$ 9,00 do Bruno ao mesmo tempo: a segunda esperou a primeira e recebeu "A locação 2 de Bruno Lima já está quitada." — no fim havia um pagamento só.
+
+### Conceitos envolvidos
+- **Limite do `CHECK`:** valida só a própria linha. Regras que dependem de outras linhas (saldo, soma, "já existe") precisam de procedure, trigger ou `UNIQUE`/`EXCLUDE`.
+- **Condição de corrida (race condition) e `SELECT ... FOR UPDATE`:** sem trava, duas transações leem o mesmo saldo, as duas passam na conferência e a locadora recebe em dobro. A trava na linha da locação faz a segunda esperar; o saldo é lido **depois** da trava.
+- **Função `STABLE` × `IMMUTABLE`:** `fn_saldo_locacao` lê tabelas, então não pode ser `IMMUTABLE` (o resultado muda quando entra um pagamento).
+- **Subconsulta escalar com `COALESCE`:** `SUM` sem nenhuma linha devolve `NULL`, não zero; sem o `COALESCE`, uma locação sem pagamentos teria saldo `NULL`.
+- **Precisão em parâmetro:** o PostgreSQL ignora a precisão (`NUMERIC(8,2)`) em parâmetros de função, então `1.005` chegaria inteiro e o `INSERT` arredondaria. A procedure confere `p_valor <> round(p_valor, 2)` e recusa.
+- **Parâmetros `INOUT`:** a procedure devolve o id criado e o saldo restante. No psql passa-se `NULL` nesses lugares; dentro de PL/pgSQL, uma variável.
+
+### Para rodar hoje
+```bash
+./testes/rodar_testes.sh
+psql -d locadora -f sql/08_pagamentos.sql     # veja o pagamento parcial e a quitação do Bruno
+psql -d locadora -c "SELECT id_locacao, fn_saldo_locacao(id_locacao) FROM locacao ORDER BY 1"
+```
+Exercício (concorrência, com dois terminais): no terminal A rode `BEGIN; CALL sp_registrar_pagamento(2, 9.00, 'PIX', CURRENT_DATE, NULL, NULL);` e **não** dê `COMMIT`. No terminal B rode o mesmo `CALL` com `'DINHEIRO'`: ele fica esperando. Dê `COMMIT` no A e veja a mensagem que aparece no B. Depois apague o `FOR UPDATE OF l` (numa cópia do banco!), repita e compare.
+
+### Perguntas de entrevista
+1. **Por que você não usou um `CHECK` para impedir pagar mais do que o devido?**
+   Porque o `CHECK` só olha a linha que está sendo inserida. Para saber o saldo é preciso somar os pagamentos anteriores e ler a locação — outras linhas e outra tabela. Por isso a regra está numa procedure. A limitação é que um `INSERT` direto em `pagamento` ainda passa; o próximo passo é uma trigger que aplique a mesma regra a qualquer `INSERT`.
+
+2. **Dois caixas registram o mesmo pagamento no mesmo segundo. O que acontece?**
+   A procedure faz `SELECT ... FOR UPDATE` na locação antes de ler o saldo. O primeiro caixa trava a linha; o segundo espera até o primeiro terminar a transação, lê o saldo já atualizado (zero) e recebe "já está quitada". Sem a trava, os dois leriam o mesmo saldo e os dois pagamentos seriam gravados.

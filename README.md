@@ -72,6 +72,7 @@ psql -d locadora -f sql/04_views.sql
 psql -d locadora -f sql/05_funcoes.sql
 psql -d locadora -f sql/06_triggers.sql
 psql -d locadora -f sql/07_procedures.sql
+psql -d locadora -f sql/08_pagamentos.sql
 ```
 
 ## ✅ Testes automatizados
@@ -98,6 +99,7 @@ O mesmo script roda no **GitHub Actions** a cada push, num PostgreSQL 16 de verd
 | `teste_05_funcoes.sql` | Cálculo de atraso e multa, erros e consistência com as views |
 | `teste_06_triggers.sql` | A cópia fica indisponível/disponível sozinha ao locar, devolver, trocar de cópia ou apagar, e o banco recusa duas locações em aberto da mesma cópia |
 | `teste_07_procedures.sql` | Locação e devolução pelas procedures: valor, prazo (limites 1 e 7 dias), multa gravada (e que não muda com reajuste da diária), e cada regra recusando com o código de erro e a mensagem certos, sem gravar nada pela metade |
+| `teste_08_pagamentos.sql` | Saldo da locação (diárias + multa − pagamentos), pagamento parcial e quitação, limite de pagar exatamente o saldo (1 centavo a mais é recusado), entradas inválidas com o erro certo e saldo por locação batendo com `vw_resumo_clientes` |
 
 Os testes que inserem dados rodam dentro de `BEGIN ... ROLLBACK`, então não sujam o banco. Para rodar um só: `psql -d locadora -v ON_ERROR_STOP=1 -f testes/teste_01_schema.sql`.
 
@@ -129,7 +131,8 @@ locadora-filmes/
 │   ├── 04_views.sql       # views para relatórios
 │   ├── 05_funcoes.sql     # funções de dias de atraso e multa
 │   ├── 06_triggers.sql    # trigger de disponibilidade da cópia
-│   └── 07_procedures.sql  # procedures de locação e devolução
+│   ├── 07_procedures.sql  # procedures de locação e devolução
+│   └── 08_pagamentos.sql  # saldo da locação e procedure de pagamento
 └── testes/
     ├── rodar_testes.sh      # recria o banco e roda todos os testes
     ├── esperado/
@@ -139,7 +142,8 @@ locadora-filmes/
     ├── teste_04_views.sql   # testes das views com ASSERT
     ├── teste_05_funcoes.sql # testes das funções de multa
     ├── teste_06_triggers.sql # testes da trigger de disponibilidade
-    └── teste_07_procedures.sql # testes das procedures de locação e devolução
+    ├── teste_07_procedures.sql # testes das procedures de locação e devolução
+    └── teste_08_pagamentos.sql # testes do saldo e da procedure de pagamento
 ```
 
 ## 📊 Views para relatórios
@@ -249,6 +253,38 @@ CALL sp_registrar_locacao(1, 4, 2);   -- cópia que já está fora
 - A cópia é travada com `SELECT ... FOR UPDATE`: se dois atendentes tentarem alugar o mesmo DVD ao mesmo tempo, o segundo espera e recebe a mensagem amigável (testado com duas sessões).
 - A disponibilidade continua sendo responsabilidade da trigger; a procedure só grava a locação.
 
+## 💳 Pagamentos (sem pagar a mais)
+
+O `CHECK` da tabela `pagamento` só garante valor positivo: nada impedia digitar R$ 90,00 em vez de R$ 9,00 e deixar o cliente com saldo negativo. Um `CHECK` não resolve, porque ele só enxerga a linha que está sendo gravada — e o devido depende de outras tabelas. Por isso o pagamento agora passa por uma procedure:
+
+```sql
+SELECT fn_saldo_locacao(2);                          -- 9.00 (multa do Bruno)
+
+CALL sp_registrar_pagamento(2, 5.00, 'pix');
+-- NOTICE:  Pagamento 9 registrado: R$ 5.00 (PIX) de Bruno Lima. Ainda faltam R$ 4.00.
+
+CALL sp_registrar_pagamento(2, 10.00, 'DINHEIRO');
+-- ERROR:  Pagamento de R$ 10.00 é maior que o saldo da locação 2 (R$ 4.00).
+-- HINT:  Cobre no máximo R$ 4.00.
+```
+
+| Objeto | O que faz |
+|--------|-----------|
+| `fn_saldo_locacao(id_locacao)` | Quanto falta pagar: `valor_total + valor_multa − pagamentos` (`NULL` se a locação não existir) |
+| `sp_registrar_pagamento(id_locacao, valor, forma, data)` | Grava o pagamento e devolve o id e o saldo restante (`INOUT`) |
+
+| Regra | Erro (SQLSTATE) |
+|-------|-----------------|
+| Valor maior que zero, no máximo 2 casas decimais | `22023` invalid_parameter_value |
+| Forma PIX, DINHEIRO, CREDITO ou DEBITO (aceita minúsculas) | `22023` |
+| Locação precisa existir | `P0002` no_data_found |
+| Pagamento não pode ser antes da locação | `22023` |
+| Locação já quitada / valor maior que o saldo | `23514` check_violation |
+
+- Pagamento parcial é permitido; pagar **exatamente** o saldo quita a locação.
+- Locação em aberto ainda não tem multa: ela só vira dívida na devolução, quando `sp_registrar_devolucao` grava `valor_multa`.
+- A locação é travada com `SELECT ... FOR UPDATE`: se dois caixas pagarem a mesma locação ao mesmo tempo, o segundo espera e recebe "já está quitada" (testado com duas sessões).
+
 ## 🔍 Exemplo de consulta
 
 Locações em aberto com dias de atraso:
@@ -274,7 +310,9 @@ ORDER BY dias_atraso DESC;
 - [x] Testes de regressão (snapshot) das consultas de `03_consultas.sql`, com data de referência fixa e saída comparada por `diff` no CI
 - [ ] Trigger de auditoria: guardar em uma tabela de histórico quem/quando alterou locações
 - [x] Registrar a multa cobrada na devolução (coluna `valor_multa`, gravada por `sp_registrar_devolucao`) + saldo com multas em `vw_resumo_clientes` + testes
-- [ ] Procedure de pagamento (`sp_registrar_pagamento`) que não deixa pagar mais do que o devido (valor da locação + multa gravada)
+- [x] Procedure de pagamento (`sp_registrar_pagamento`) que não deixa pagar mais do que o devido (valor da locação + multa gravada) + `fn_saldo_locacao` + testes
+- [ ] Trigger em `pagamento` que aplica a regra do saldo também em `INSERT` direto (hoje só quem usa a procedure é protegido)
+- [ ] View `vw_contas_a_receber`: locações com saldo em aberto, por cliente, com dias desde a devolução
 - [ ] Interface em Python para consultar o banco
 
 ## 🛠️ Tecnologias
